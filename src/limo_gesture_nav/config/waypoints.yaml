@@ -1,0 +1,7 @@
+# Example coordinates in the map frame. Replace with validated site coordinates.
+frame_id: map
+home: [0.0, 0.0, 0.0]
+patrol:
+  - [1.5, 0.0, 0.0]
+  - [1.5, 1.5, 1.57]
+  - [0.0, 1.5, 3.14]

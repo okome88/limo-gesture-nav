@@ -1,6 +1,7 @@
 """Select exploration goals and request recovery through the behavior manager."""
 
 from collections import deque
+import os
 import json
 from math import atan2, cos, hypot, isfinite, pi, sin
 from time import monotonic
@@ -38,6 +39,14 @@ class Explorer(Node):
         self.turn_return = self.get_parameter('turn_return').value
         self.enabled = False
         self.grid = self.odom = self.scan = None
+        self.detour = None
+        self.side_only = False
+        if os.environ.get('LIMO_DETOUR_YAML'):
+            if self.turn_return:
+                raise ValueError('Use turn_return:=false for the LiDAR + RealSense detour')
+            from . import limo_early_detour
+            self.detour_api = limo_early_detour
+            self.detour_api.install(self)
         self.command = self.odom_pose = None
         self.progress = ProgressMonitor()
         self.stall_sites = []
@@ -224,6 +233,9 @@ class Explorer(Node):
             self.enabled = response.success = True
             self.fix_requested = False
             self.avoid.clear()
+            if self.detour is not None:
+                self.detour.sent = self.detour.wait_since = None
+                self.side_only = False
             self.candidates.clear()
             self.reset_return_trail()
             self.next_plan = monotonic()
@@ -275,6 +287,8 @@ class Explorer(Node):
                     continue
                 score = 2.4 * frontier[r, c] + .8 * distance - abs(offset) / 140
                 options.append((score, (tx, ty, direction)))
+        if self.side_only:
+            options = [(score, p) for score, p in options if self.detour_api.lateral(pose, p)]
         options.sort(reverse=True)
         return [p for _, p in options[:18]]
 
@@ -329,6 +343,10 @@ class Explorer(Node):
             bx, by = cos(heading) * dx + sin(heading) * dy, -sin(heading) * dx + cos(heading) * dy
             if np.any(observed & (np.hypot(sx - bx, sy - by) < .22)):
                 return
+        if self.side_only and not (
+                self.detour_api.lateral(pose, coords)
+                and self.detour_api.safe_prefix(pose, path, sx, sy)):
+            return
         self.goal_pub.publish(self.make_goal(coords))
         self.pending = now
         self.active = coords, now, self.travel, length
@@ -489,6 +507,8 @@ class Explorer(Node):
         if self.state == 'PAUSED':
             self.event.publish(String(data='RESTART'))
             return
+        if self.detour is not None and self.state == 'IDLE' and self.detour_api.assess(self, now):
+            return
         if self.turn_return:
             recovery_pose = self.observe_return_space(now)
             if self.state in ('WAIT_REAR', 'TURN_BACK', 'WAIT_RETURN', 'RETURN_RECENT'):
@@ -504,6 +524,8 @@ class Explorer(Node):
             if (self.on_alternate_route and self.command is not None and now - self.command[0] < .25
                     and self.command[1] > .015 and not self.orbbec_clear()):
                 self.halt('Alternate exploration stopped: close visual obstacle or Orbbec feed missing')
+                return
+            if self.detour is not None and self.detour_api.assess(self, now):
                 return
             if now - self.event_time > .35:
                 if self.stuck_recovery:
